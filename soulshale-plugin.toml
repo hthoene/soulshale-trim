@@ -4,6 +4,7 @@ format = 1
 name = "Soulshale Trim"
 description = "Frees disk space by removing chunks players only passed by. You can restore them."
 authors = ["Soulshale"]
+image = "assets/icon.png"
 category = "worlds"
 website = "https://docs.soulshale.org/commands/world-tools"
 support = "https://discord.soulshale.org"
