@@ -5,8 +5,8 @@
 <h1 align="center">Soulshale Trim</h1>
 
 <p align="center">
-  <b>Smaller worlds, nothing lost.</b><br>
-  A native Soulshale plugin that removes chunks players only passed by, with an undo store.
+  <b>Smaller worlds for servers where players explore a lot.</b><br>
+  A Soulshale plugin that removes chunks nobody really used. You can bring them back for 14 days.
 </p>
 
 <p align="center">
@@ -23,69 +23,65 @@
 </p>
 
 <p align="center">
-  <a href="#features">Features</a> ·
-  <a href="#installation">Installation</a> ·
+  <a href="#install">Install</a> ·
+  <a href="#trim-a-world">Trim a world</a> ·
   <a href="#commands">Commands</a> ·
-  <a href="#configuration">Configuration</a> ·
-  <a href="#building-from-source">Building</a> ·
+  <a href="#settings">Settings</a> ·
   <a href="https://github.com/hthoene/soulshale-trim/releases">Downloads</a>
 </p>
 
-For server owners whose worlds grow from exploring. Players who fly or ride far leave behind many
-chunks they only passed by. Trim removes them to save disk space; when someone comes back, they
-are generated again from the world seed, the same as before.
+Players who fly or ride far leave behind many chunks they only passed by. Trim removes them to save disk
+space. When someone comes back, the chunk is made again from the world seed.
 
-## Features
+It keeps every chunk where players spent more than 10 seconds or left traces such as filled chests,
+signs, named animals or dropped items. Land around the spawn, beds, portals and lodestones stays too.
 
-- **Only chunks without traces of players.** A chunk is removed only when players spent at most
-  `max-inhabited-seconds` near it (Vanilla's `InhabitedTime`) and its stored data shows nothing
-  of players: no block entities they made or used, no entities of theirs, no named or tamed mobs,
-  no data of plugins or mods.
-- **Protected places.** Chunks around respawn points, last and death positions, lit nether
-  portals, lodestones and the world spawn stay, and so do loaded chunks and chunks near players.
-- **Look first.** `/trim start` only shows what would be removed, the disk space freed and the
-  regions with the most chunks (a click teleports there); nothing changes before `/trim confirm`.
-- **Undo.** Every removed chunk goes into an undo store first (`trim/` in the server folder);
-  `/trim undo` puts the newest trim back. Before a world's first trim a named backup `pre-trim`
-  is made when backups are set up.
-- **Safe and gentle.** It never touches a world file itself: the server judges, stores and removes
-  the chunks, region by region in the background, waits while ticks get slow, and survives
-  restarts. A crash leaves the old or the new region file.
-- **Sleep-safe:** a running trim holds the server awake; otherwise the server may sleep with it
-  loaded.
+## Install
 
-Full description: [trimming in the worlds guide](https://github.com/hthoene/soulshale/blob/dev/docs/worlds.md#trimming-barely-visited-chunks).
+Players need nothing.
 
-## Installation
+1. Download the `.soul` file from the [releases](https://github.com/hthoene/soulshale-trim/releases). **Take the
+   release with the same version as your server**; `/soulshale version` shows it. One file works on Linux,
+   Windows and macOS (64-bit).
+2. Put it into the `plugins/` folder of your server and restart the server.
 
-1. Download `soulshale-<version>-mc<minecraft>-trim.soul` from the
-   [releases](https://github.com/hthoene/soulshale-trim/releases) whose version matches your
-   Soulshale server (tag `v<version>+mc<minecraft>`). One package holds the plugin for Linux
-   (x86_64, arm64), Windows (x86_64) and macOS (arm64, x86_64).
-   Releases start with Beta.35; through Beta.34 the package is in the
-   [server release](https://github.com/hthoene/soulshale/releases).
-2. Put it into the server's `plugins/` folder and restart the server.
+**It works when** `/trim` answers with its status. Only operators (level 4) and the console can use it.
 
-Plugins need `plugins.enabled` (on by default). On Linux the server starts `soulshale-gnu` for
-them, which the server's release archive holds.
+## Trim a world
 
-### Verify a download
+> **Trimming deletes chunks.** Read these three points first:
+>
+> - **Make a backup:** `/soulshale backup before-trim`. Trim makes one by itself only if you have turned on
+>   automatic backups (`backup.interval`).
+> - **Undo has limits.** `/trim undo` cannot bring back a chunk that was generated again in the meantime.
+>   Removed chunks are kept for 14 days, then they are deleted.
+> - **Freshly pregenerated land counts as unused.** Trim removes it again.
 
-Each release has `SHA256SUMS`, a keyless Sigstore signature of it and a build provenance
-attestation:
+1. **Look.** This changes nothing. It shows how many chunks would go, how much space that frees, and
+   where. Click a region to teleport there.
 
-```sh
-sha256sum -c SHA256SUMS
-cosign verify-blob --bundle SHA256SUMS.sigstore.json \
-  --certificate-identity https://github.com/hthoene/soulshale-trim/.github/workflows/release.yml@refs/heads/main \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
-gh attestation verify soulshale-*-trim.soul --repo hthoene/soulshale-trim
-```
+   ```text
+   /trim start minecraft:overworld
+   ```
+
+2. **Confirm** within 30 minutes. The trim runs in the background, and a restart does not stop it.
+
+   ```text
+   /trim confirm
+   ```
+
+3. **Check your world.** If something is missing, undo it right away:
+
+   ```text
+   /trim undo
+   ```
+
+The removed chunks still take up space until the 14 days are over. `/trim purge` deletes them now.
+**After that there is no undo.**
 
 ## Commands
 
-Operators (level 4) and the console. `<world>` is a dimension such as `minecraft:overworld`;
-without it a player's own world is meant.
+`<world>` is a dimension such as `minecraft:overworld`. Without it, your own world is meant.
 
 | Command | What |
 |---|---|
@@ -96,18 +92,13 @@ without it a player's own world is meant.
 | `/trim undo [<world>]` | Puts the chunks of the newest trim back where nothing was generated meanwhile. |
 | `/trim purge [<world>]` | Deletes the undo stores (of all worlds without `<world>`). |
 
-```text
-/trim start minecraft:overworld
-/trim confirm
-/trim status
-/trim undo
-```
+## Settings
 
-## Configuration
+The first start writes `plugins/soulshale-trim/config.toml`, where every setting is explained. Change what you
+need and restart the server. An environment variable `SOULSHALE_TRIM__<KEY>` (for example `SOULSHALE_TRIM__KEEP_DAYS`) wins over the file.
 
-`plugins/soulshale-trim/config.toml` is written with every key and its explanation on the first
-start. An environment variable `SOULSHALE_TRIM__<KEY>` (e.g. `SOULSHALE_TRIM__KEEP_DAYS`) wins
-over the file.
+<details>
+<summary>All settings</summary>
 
 | Key | Default | What |
 |---|---|---|
@@ -117,7 +108,32 @@ over the file.
 | `keep-days` | `14` | Days a trim stays in the undo store; `0` = until `/trim purge` (0 to 3650). |
 | `backup-first` | `true` | A named backup `pre-trim` before a world's first trim when backups are set up. |
 
-## Building from source
+</details>
+
+## More
+
+- [How trimming works, and what counts as a trace of players](https://docs.soulshale.org/commands/world-tools)
+- [Technical reference](https://github.com/hthoene/soulshale/blob/main/docs/worlds.md#trimming-barely-visited-chunks)
+- Questions: [Discord](https://discord.soulshale.org)
+- Problems: [issues](https://github.com/hthoene/soulshale-trim/issues)
+
+<details>
+<summary>Check a download</summary>
+
+Each release has the checksums `SHA256SUMS`, a Sigstore signature of them and a build provenance attestation:
+
+```sh
+sha256sum -c SHA256SUMS
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity https://github.com/hthoene/soulshale-trim/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com SHA256SUMS
+gh attestation verify soulshale-*-trim.soul --repo hthoene/soulshale-trim
+```
+
+</details>
+
+<details>
+<summary>Build it yourself</summary>
 
 ```sh
 cargo build --locked --release
@@ -127,6 +143,8 @@ The toolchain is pinned in `rust-toolchain.toml`; the plugin SDK `soulshale-plug
 a commit of [Soulshale](https://github.com/hthoene/soulshale) in `Cargo.toml`. Put `plugin.toml`
 and the library from `target/release/` (`libsoulshale_trim.so`, `soulshale_trim.dll` or
 `libsoulshale_trim.dylib`) into `plugins/soulshale-trim/` of the server folder.
+
+</details>
 
 ## License
 
