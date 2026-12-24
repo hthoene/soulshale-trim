@@ -48,8 +48,8 @@ fn int(config: Config, key: &str, max: u32, default: u32) -> u32 {
     };
     match value {
         Ok(v) if (0..=i64::from(max)).contains(&v) => u32::try_from(v).unwrap_or(default),
-        Ok(v) => {
-            soulshale_plugin::warn!("{key} = {v} is not within 0 to {max}, using {default}");
+        Ok(_) => {
+            soulshale_plugin::warn!("{key} is not within 0 to {max}, using {default}");
             default
         }
         Err(()) => default,
