@@ -3,22 +3,87 @@
 
 use serde_json::{Value, json};
 
-/// Grey: plain text.
-pub(crate) const TEXT: &str = "gray";
-/// White: values.
+/// The name, and what can be clicked or typed.
+const ACCENT: &str = "#e6b04a";
+/// `»` and `·`.
+const MARKS: &str = "dark_gray";
+/// Plain text.
+const TEXT: &str = "gray";
+/// Values and titles.
 const VALUE: &str = "white";
-/// Yellow: names.
-const NAME: &str = "yellow";
-/// Gold: titles and warnings.
-const TITLE: &str = "gold";
-/// Dark grey: decoration.
-const DECOR: &str = "dark_gray";
-/// Green: success.
-const SUCCESS: &str = "green";
-/// Red: errors.
+/// Refusals, mistakes and values that are a problem.
 const ERROR: &str = "red";
-/// Gold: warnings.
-pub(crate) const WARNING: &str = "gold";
+
+/// The name in front of the plugin's messages and their colours (`[chat]` of `config.toml`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Look {
+    pub(crate) name: String,
+    pub(crate) accent: String,
+    pub(crate) marks: String,
+    pub(crate) text: String,
+    pub(crate) values: String,
+    pub(crate) errors: String,
+}
+
+impl Default for Look {
+    fn default() -> Look {
+        Look {
+            name: "Trim".to_owned(),
+            accent: ACCENT.to_owned(),
+            marks: MARKS.to_owned(),
+            text: TEXT.to_owned(),
+            values: VALUE.to_owned(),
+            errors: ERROR.to_owned(),
+        }
+    }
+}
+
+impl Look {
+    /// The lines of an answer as they are sent: the name in front of the first one, the others
+    /// indented.
+    pub(crate) fn answer(&self, lines: &[Line]) -> Vec<Line> {
+        let named = lines.iter().enumerate().map(|(i, line)| {
+            let front = if i > 0 {
+                Line::text("  ")
+            } else if self.name.is_empty() {
+                Line::text("")
+            } else {
+                Line::text("")
+                    .append(Line::colored(self.name.as_str(), ACCENT))
+                    .append(Line::colored(" » ", MARKS))
+            };
+            let mut line = front.append(line.clone());
+            self.recolor(&mut line.0);
+            line
+        });
+        named.collect()
+    }
+
+    /// Changes the default colours in `v` to the configured ones.
+    fn recolor(&self, v: &mut Value) {
+        match v {
+            Value::Array(parts) => parts.iter_mut().for_each(|part| self.recolor(part)),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    if key != "color" {
+                        self.recolor(value);
+                        continue;
+                    }
+                    let color = match value.as_str() {
+                        Some(ACCENT) => &self.accent,
+                        Some(MARKS) => &self.marks,
+                        Some(TEXT) => &self.text,
+                        Some(VALUE) => &self.values,
+                        Some(ERROR) => &self.errors,
+                        _ => continue,
+                    };
+                    *value = Value::String(color.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 /// A text component.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,7 +96,7 @@ impl Line {
     }
 
     /// Text in a colour.
-    pub(crate) fn colored(text: impl Into<String>, color: &str) -> Line {
+    fn colored(text: impl Into<String>, color: &str) -> Line {
         Line(json!({ "text": text.into(), "color": color }))
     }
 
@@ -56,22 +121,13 @@ impl Line {
         self
     }
 
-    /// Shows `text` on hover.
+    /// Shows `details` on hover.
     #[must_use]
-    pub(crate) fn hover(self, text: Line) -> Line {
-        let Line(text) = text;
+    pub(crate) fn hover(self, details: Line) -> Line {
+        let Line(text) = text(details);
         self.with(
             "hover_event",
             json!({ "action": "show_text", "value": text }),
-        )
-    }
-
-    /// Runs `command` on a click.
-    #[must_use]
-    pub(crate) fn click_run(self, command: &str) -> Line {
-        self.with(
-            "click_event",
-            json!({ "action": "run_command", "command": command }),
         )
     }
 
@@ -143,44 +199,40 @@ fn paint(line: Line, color: &str) -> Line {
     line.with("color", Value::String(color.to_owned()))
 }
 
-/// A value: white.
+/// A number, a name or a place.
 pub(crate) fn value(text: impl Into<String>) -> Line {
     Line::colored(text, VALUE)
 }
 
-/// A name: yellow.
-pub(crate) fn name(text: impl Into<String>) -> Line {
-    Line::colored(text, NAME)
-}
-
-/// Grey text.
+/// Plain text.
 pub(crate) fn text(line: Line) -> Line {
     paint(line, TEXT)
 }
 
-/// Green: done.
-pub(crate) fn success(line: Line) -> Line {
-    paint(line, SUCCESS)
-}
-
-/// Red: failed.
+/// What went wrong.
 pub(crate) fn error(line: Line) -> Line {
     paint(line, ERROR)
 }
 
-/// Gold: a warning.
-pub(crate) fn warning(line: Line) -> Line {
-    paint(line, WARNING)
+/// The part of an error that is wrong.
+pub(crate) fn faulty(text: impl Into<String>) -> Line {
+    Line::colored(text, ERROR).with("underlined", json!(true))
 }
 
-/// `--- Title ---`.
-pub(crate) fn header(title: Line) -> Line {
-    Line::colored("--- ", DECOR)
-        .append(paint(title, TITLE))
-        .append(Line::colored(" ---", DECOR))
+/// What went wrong, then the way out.
+pub(crate) fn hinted(refusal: Line, hint: Line) -> Line {
+    Line::text("")
+        .append(error(refusal))
+        .append(Line::text(" "))
+        .append(text(hint))
 }
 
-/// `Label: value`, the label grey.
+/// The title of an answer of several lines or of a part of it.
+pub(crate) fn title(line: Line) -> Line {
+    paint(line, VALUE)
+}
+
+/// `Label: value`.
 pub(crate) fn field(label: Line, value: Line) -> Line {
     Line::colored("", TEXT)
         .append(label)
@@ -188,23 +240,44 @@ pub(crate) fn field(label: Line, value: Line) -> Line {
         .append(value)
 }
 
-/// An entry of a list: ` • ` and the entry.
-pub(crate) fn item(entry: Line) -> Line {
-    Line::colored(" • ", DECOR).append(entry)
+/// `parts` with ` · ` between them.
+pub(crate) fn joined(parts: impl IntoIterator<Item = Line>) -> Line {
+    let mut line = Line::text("");
+    for (i, part) in parts.into_iter().enumerate() {
+        if i > 0 {
+            line = line.append(Line::colored(" · ", MARKS));
+        }
+        line = line.append(part);
+    }
+    line
 }
 
-/// A click that runs `command`, with `what` it does on hover.
-pub(crate) fn run(line: Line, command: &str, what: Line) -> Line {
-    line.click_run(command).hover(what)
+/// `label` puts `command` into the chat field on a click, with `what` it does on hover.
+pub(crate) fn fill(label: Line, command: &str, what: Line) -> Line {
+    paint(label, ACCENT)
+        .with(
+            "click_event",
+            json!({ "action": "suggest_command", "command": command }),
+        )
+        .hover(what)
 }
 
-/// `[label]` in green that runs `command`, the command on hover.
-pub(crate) fn button(label: Line, command: &str) -> Line {
-    Line::colored("[", SUCCESS)
-        .append(label)
-        .append(Line::text("]"))
-        .click_run(command)
-        .hover(Line::text(command))
+/// `label` puts `command` into the chat field.
+pub(crate) fn action(label: &str, command: &str) -> Line {
+    fill(
+        Line::text(label),
+        command,
+        Line::text(format!("Fills in {command}")),
+    )
+}
+
+/// A command to type as it stands; a click puts it into the chat field.
+pub(crate) fn command(command: &str) -> Line {
+    fill(
+        Line::text(command),
+        command,
+        Line::text("Click to put it into the chat field"),
+    )
 }
 
 /// A whole number with thousands separators: `1,234,567`.
@@ -246,5 +319,33 @@ pub(crate) fn area(chunks: u64) -> String {
         format!("{km2:.2} km²")
     } else {
         format!("{} m²", number(m2))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn answers_carry_the_name_once_and_the_configured_colours() {
+        let lines = [
+            title(Line::text("Status")),
+            joined([text(Line::text("paused")), action("cancel", "/trim cancel")]),
+        ];
+        let sent = Look::default().answer(&lines);
+        let plain: Vec<String> = sent.iter().map(Line::plain).collect();
+        assert_eq!(plain, ["Trim » Status", "  paused · cancel"]);
+        assert!(sent[0].json().contains(ACCENT));
+        assert!(sent[1].json().contains("suggest_command"));
+
+        let look = Look {
+            name: String::new(),
+            accent: "#123456".to_owned(),
+            ..Look::default()
+        };
+        let sent = look.answer(&lines);
+        assert_eq!(sent[0].plain(), "Status");
+        assert!(sent[1].json().contains("#123456"));
+        assert!(!sent[1].json().contains(ACCENT));
     }
 }

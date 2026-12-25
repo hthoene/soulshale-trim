@@ -446,6 +446,7 @@ fn settings_come_from_the_configuration() {
     let shared = Arc::new(jobs::Shared::new(
         Arc::new(two_regions()),
         crate::settings::TrimConfig::default(),
+        crate::text::Look::default(),
     ));
     assert_eq!(shared.settings(None).max_inhabited_ticks, 200);
     assert_eq!(shared.settings(Some(3)).max_inhabited_ticks, 60);
@@ -465,6 +466,7 @@ fn check_sleep(kind: jobs::Kind, awake_when_paused: bool) {
     let shared = Arc::new(jobs::Shared::new(
         Arc::clone(&store) as Arc<dyn Store>,
         crate::settings::TrimConfig::default(),
+        crate::text::Look::default(),
     ));
     let awake = || lock(&store.0).awake;
     let job = jobs::new_job(
