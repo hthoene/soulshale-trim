@@ -1,5 +1,5 @@
 //! `/trim`: `start` scans and shows the plan, `confirm` trims, `status` shows the progress with
-//! buttons to pause, continue and cancel and the trims that can be undone; `undo` and `purge`
+//! clicks to pause, continue and cancel and the trims that can be undone; `undo` and `purge`
 //! act on the undo store.
 
 use std::sync::Arc;
@@ -87,8 +87,8 @@ fn full(name: &str) -> String {
     }
 }
 
-/// The world named in the command, if one is.
-fn given(inv: &Invocation<'_>) -> Result<Option<(WorldHandle, String)>> {
+/// The world named in the command, if one is; the refusal when there is none of that name.
+fn given(inv: &Invocation<'_>) -> Result<Option<(WorldHandle, String)>, Line> {
     let Some(name) = inv.string("world") else {
         return Ok(None);
     };
@@ -97,7 +97,13 @@ fn given(inv: &Invocation<'_>) -> Result<Option<(WorldHandle, String)>> {
         .into_iter()
         .find(|(_, d)| *d == name)
         .map(Some)
-        .ok_or_else(|| Error::msg(format!("There is no world {name}")))
+        .ok_or_else(|| {
+            text::error(t(
+                "no_world",
+                "There is no world %s.",
+                vec![text::faulty(name)],
+            ))
+        })
 }
 
 /// The sender's world, else the overworld.
@@ -110,14 +116,18 @@ fn own(inv: &Invocation<'_>) -> Result<(WorldHandle, String)> {
         .or_else(|| worlds.iter().find(|(_, d)| d == "minecraft:overworld"))
         .or_else(|| worlds.first())
         .cloned()
-        .ok_or_else(|| Error::msg("No world is loaded"))
+        .ok_or_else(|| Error::msg("No world is loaded."))
 }
 
-fn reply(inv: &Invocation<'_>, line: &Line) -> Result<()> {
-    match inv.sender() {
-        Sender::Console => inv.reply(&Text::plain(line.plain())),
-        _ => inv.reply(&Text::json(line.json())),
+/// Answers in the plugin's name; the console gets the same text without colours.
+fn reply(shared: &Shared, inv: &Invocation<'_>, lines: &[Line]) -> Result<()> {
+    for line in shared.look.answer(lines) {
+        match inv.sender() {
+            Sender::Console => inv.reply(&Text::plain(line.plain())),
+            _ => inv.reply(&Text::json(line.json())),
+        }?;
     }
+    Ok(())
 }
 
 fn count(n: usize) -> i32 {
@@ -130,14 +140,18 @@ fn run(shared: &Arc<Shared>, op: Op, inv: &Invocation<'_>) -> Result<i32> {
         Sender::Player(uuid) => Source::Player(uuid),
         _ => Source::Log,
     };
-    let given = given(inv)?;
+    let given = match given(inv) {
+        Ok(given) => given,
+        Err(refusal) => {
+            reply(shared, inv, &[refusal])?;
+            return Ok(0);
+        }
+    };
     let world = || given.clone().map_or_else(|| own(inv), Ok);
-    let none = || text::text(t("none", "No trim is running", vec![]));
+    let none = || text::text(t("none", "No trim is running.", vec![]));
     let line = match op {
         Op::Status => {
-            for line in status_lines(shared) {
-                reply(inv, &line)?;
-            }
+            reply(shared, inv, &status_lines(shared))?;
             return Ok(1);
         }
         Op::Start => {
@@ -171,15 +185,15 @@ fn run(shared: &Arc<Shared>, op: Op, inv: &Invocation<'_>) -> Result<i32> {
             let line = match (n, pause) {
                 (0, _) => none(),
                 (_, true) => {
-                    text::success(t("paused", "Paused %s trims", vec![value(n.to_string())]))
+                    text::text(t("paused", "Paused %s trims.", vec![value(n.to_string())]))
                 }
-                (_, false) => text::success(t(
+                (_, false) => text::text(t(
                     "resumed",
-                    "Continued %s trims",
+                    "Continued %s trims.",
                     vec![value(n.to_string())],
                 )),
             };
-            reply(inv, &line)?;
+            reply(shared, inv, &[line])?;
             return Ok(count(n));
         }
         Op::Cancel => {
@@ -187,103 +201,102 @@ fn run(shared: &Arc<Shared>, op: Op, inv: &Invocation<'_>) -> Result<i32> {
             let line = if n == 0 {
                 none()
             } else {
-                text::success(t(
+                text::text(t(
                     "cancelling",
-                    "Cancelling %s trims after the region in progress; removed chunks stay in \
-                     the undo store",
+                    "Cancelling %s trims after the region in progress, removed chunks stay in \
+                     the undo store.",
                     vec![value(n.to_string())],
                 ))
             };
-            reply(inv, &line)?;
+            reply(shared, inv, &[line])?;
             return Ok(count(n));
         }
     };
-    reply(inv, &line)?;
+    reply(shared, inv, &[line])?;
     Ok(1)
 }
 
-/// The running jobs with their buttons, the plans waiting for `confirm` and the newest trims
-/// of the undo store.
+/// The running jobs with what can be done with them, the plans waiting for `confirm` and the
+/// newest trims of the undo store.
 pub(crate) fn status_lines(shared: &Shared) -> Vec<Line> {
-    let mut lines = vec![text::header(t("title", "Trim", vec![]))];
+    let mut lines = vec![text::title(t("title", "Status", vec![]))];
     let list = shared.list();
     if list.is_empty() {
-        lines.push(text::text(t("none", "No trim is running", vec![])));
+        lines.push(text::text(t("none", "No trim is running.", vec![])));
     }
     for job in &list {
-        lines.push(text::item(jobs::progress_line(job)));
+        lines.push(jobs::progress_line(job));
         if job.kind != Kind::Scan {
             let toggle = if job.control.paused.load(Ordering::Relaxed) {
-                text::button(
-                    Line::text("Continue"),
-                    &format!("/trim continue {}", job.dimension),
-                )
+                "continue"
             } else {
-                text::button(
-                    Line::text("Pause"),
-                    &format!("/trim pause {}", job.dimension),
-                )
+                "pause"
             };
-            lines.push(
-                Line::text("   ")
-                    .append(toggle)
-                    .append(Line::text(" "))
-                    .append(text::button(
-                        Line::text("Cancel"),
-                        &format!("/trim cancel {}", job.dimension),
-                    )),
-            );
+            lines.push(text::joined([toggle, "cancel"].map(|act| {
+                text::action(act, &format!("/trim {act} {}", job.dimension))
+            })));
         }
     }
     for dimension in shared.planned() {
-        lines.push(text::item(
-            Line::colored(format!("{} waits for ", short(&dimension)), text::TEXT).append(
-                text::button(Line::text("Confirm"), &format!("/trim confirm {dimension}")),
-            ),
-        ));
+        lines.push(text::joined([
+            text::text(t(
+                "waits",
+                "%s waits for the confirmation",
+                vec![value(short(&dimension))],
+            )),
+            text::action("confirm", &format!("/trim confirm {dimension}")),
+        ]));
     }
     let stored = jobs::stored(shared);
     if !stored.is_empty() {
-        lines.push(text::text(t("stored", "Undo store:", vec![])));
+        lines.push(text::title(t("stored", "Undo store", vec![])));
     }
     for (dimension, id, s, size) in stored.into_iter().take(STORED_SHOWN) {
-        let mut line = Line::colored(
-            format!(
-                "{} {id}: {}, {} chunks removed, {} freed, undo store {}",
-                short(&dimension),
-                s.state,
-                text::number(s.removed),
-                text::bytes(s.freed),
-                text::bytes(size),
-            ),
-            text::TEXT,
-        );
+        let mut parts = vec![
+            value(format!("{} {id}", short(&dimension))),
+            text::text(Line::text(s.state.clone())),
+            text::text(t(
+                "stored.removed",
+                "%s chunks removed",
+                vec![value(text::number(s.removed))],
+            )),
+            text::text(t(
+                "stored.freed",
+                "%s freed",
+                vec![value(text::bytes(s.freed))],
+            )),
+            text::text(t(
+                "stored.size",
+                "%s stored",
+                vec![value(text::bytes(size))],
+            )),
+        ];
         if s.state != state::UNDONE {
-            line = line.append(Line::text(" ")).append(text::button(
-                Line::text("Undo"),
-                &format!("/trim undo {dimension}"),
-            ));
+            parts.push(text::action("undo", &format!("/trim undo {dimension}")));
         }
-        lines.push(text::item(line));
+        lines.push(text::joined(parts));
     }
     lines
 }
 
 /// What `start` shows: chunks, area and disk space to free, what stays and why, the biggest
-/// areas (click: teleport), the button to confirm.
+/// areas (a click fills in the teleport), how to confirm.
 pub(crate) fn preview(plan: &Plan, settings: &Settings) -> Vec<Line> {
     let dimension = short(&plan.dimension).to_owned();
     let chunks = plan.chunks();
     let kept: u64 = plan.kept.iter().map(|(_, n)| n).sum();
     let mut lines = vec![
-        text::header(t("preview", "Trim of %s", vec![value(dimension)])),
+        text::title(t("preview", "Trim of %s", vec![value(dimension)])),
         text::field(
             t("preview.chunks", "Chunks to remove", vec![]),
-            value(format!(
-                "{} of {}",
-                text::number(chunks),
-                text::number(plan.scanned)
-            )),
+            t(
+                "preview.of",
+                "%s of %s",
+                vec![
+                    value(text::number(chunks)),
+                    value(text::number(plan.scanned)),
+                ],
+            ),
         )
         .hover(Line::text(format!(
             "Players spent at most {} seconds near them, and they hold nothing of players",
@@ -300,43 +313,46 @@ pub(crate) fn preview(plan: &Plan, settings: &Settings) -> Vec<Line> {
         text::field(t("preview.kept", "Kept", vec![]), value(text::number(kept))),
     ];
     for (why, n) in &plan.kept {
-        lines.push(text::item(Line::colored(
-            format!("{}: {}", why.text(), text::number(*n)),
-            text::TEXT,
-        )));
+        lines.push(text::field(Line::text(why.text()), value(text::number(*n))));
     }
     let biggest = plan.biggest(5);
     if !biggest.is_empty() {
-        lines.push(text::text(t(
-            "preview.biggest",
-            "Biggest areas (click to look):",
-            vec![],
-        )));
+        lines.push(text::title(t("preview.biggest", "Biggest areas", vec![])));
     }
     for region in biggest {
         let (x, z) = (region.region.0 * 512 + 256, region.region.1 * 512 + 256);
         let command = format!("/execute in {} run tp @s {x} ~ {z}", plan.dimension);
-        lines.push(text::item(text::run(
-            value(format!("{x} {z}")),
-            &command,
-            Line::text(format!(
-                "{} chunks to remove; teleports you there",
-                region.chunks.len()
+        lines.push(text::joined([
+            text::fill(
+                Line::text(format!("{x} {z}")),
+                &command,
+                Line::text("Click to fill in the teleport there"),
+            ),
+            text::text(t(
+                "preview.region",
+                "%s chunks to remove",
+                vec![value(text::number(region.chunks.len() as u64))],
             )),
-        )));
+        ]));
     }
     if chunks == 0 {
-        lines.push(text::text(t("preview.nothing", "Nothing to trim", vec![])));
+        lines.push(text::text(t(
+            "preview.nothing",
+            "There is nothing to trim.",
+            vec![],
+        )));
         return lines;
     }
     let confirm = format!("/trim confirm {}", plan.dimension);
-    lines.push(
-        text::button(t("preview.confirm", "Trim", vec![]), &confirm).append(Line::colored(
-            format!(
-                " or {confirm} within 30 minutes; removed chunks can be put back with /trim undo"
-            ),
-            text::TEXT,
-        )),
-    );
+    lines.push(text::text(t(
+        "preview.confirm",
+        "Type %s within 30 minutes to trim it.",
+        vec![text::command(&confirm)],
+    )));
+    lines.push(text::text(t(
+        "preview.undo",
+        "%s puts removed chunks back.",
+        vec![text::command("/trim undo")],
+    )));
     lines
 }

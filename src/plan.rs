@@ -74,13 +74,15 @@ impl Keep {
     pub(crate) fn text(self) -> &'static str {
         match self {
             Keep::Inhabited => "players spent time there",
-            Keep::BlockEntity => "blocks players placed or used (signs, filled containers, ...)",
-            Keep::Entity => "entities of players (items, frames, boats, named or tamed mobs, ...)",
+            Keep::BlockEntity => "blocks players placed or used, like signs and filled containers",
+            Keep::Entity => {
+                "entities of players, like items, frames, boats and named or tamed mobs"
+            }
             Keep::Protected => "near respawn points, last positions, deaths, portals, lodestones",
             Keep::Spawn => "near the world spawn",
             Keep::Player => "a player is near or the chunk is loaded",
             Keep::UnknownData => "data of plugins or mods",
-            Keep::Unreadable => "unreadable records (left alone)",
+            Keep::Unreadable => "unreadable records, left alone",
         }
     }
 

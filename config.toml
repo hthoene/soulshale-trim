@@ -10,3 +10,19 @@ spawn-radius = 16
 keep-days = 14
 # A named backup (pre-trim) before a world's first trim when backups are set up.
 backup-first = true
+
+# How the messages of the plugin look in the chat. A colour is a name of the game ("gray",
+# "dark_gray") or "#rrggbb".
+[chat]
+# The name in front of each message; empty = no name.
+name = "Trim"
+# The name, and what can be clicked or typed as it stands.
+accent = "#e6b04a"
+# The marks between the parts of a line.
+marks = "dark_gray"
+# The text.
+text = "gray"
+# Numbers, names and titles.
+values = "white"
+# What went wrong.
+errors = "red"

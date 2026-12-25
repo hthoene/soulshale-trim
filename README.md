@@ -85,7 +85,7 @@ The removed chunks still take up space until the 14 days are over. `/trim purge`
 
 | Command | What |
 |---|---|
-| `/trim`, `/trim status` | Running and planned trims, with buttons, and the trims that can be undone. |
+| `/trim`, `/trim status` | Running and planned trims, with clicks that fill in what can be done, and the trims that can be undone. |
 | `/trim start [<world>] [inhabited <seconds>]` | Scans the world and shows what would be removed; another time limit with `inhabited`. |
 | `/trim confirm [<world>]` | Starts the planned trim (within 30 minutes of `start`). |
 | `/trim pause`, `continue`, `cancel [<world>]` | Pauses, continues (also `resume`) or cancels running trims; removed chunks stay in the undo store. |
@@ -107,6 +107,8 @@ need and restart the server. An environment variable `SOULSHALE_TRIM__<KEY>` (fo
 | `spawn-radius` | `16` | Chunks kept around the world spawn, in the End around 0 0 (0 to 64). |
 | `keep-days` | `14` | Days a trim stays in the undo store; `0` = until `/trim purge` (0 to 3650). |
 | `backup-first` | `true` | A named backup `pre-trim` before a world's first trim when backups are set up. |
+| `chat.name` | `Trim` | Name in front of the plugin's messages; empty = none. |
+| `chat.accent`, `chat.marks`, `chat.text`, `chat.values`, `chat.errors` | `#e6b04a`, `dark_gray`, `gray`, `white`, `red` | Colours of the messages: a name of the game or `#rrggbb`. |
 
 </details>
 

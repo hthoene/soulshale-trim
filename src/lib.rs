@@ -45,7 +45,11 @@ impl ConcurrentPlugin for TrimPlugin {
     fn load(load: &mut Load<Self, Concurrent>) -> Result<Self> {
         let config = load.config(include_str!("../config.toml"))?;
         let settings = settings::resolve(config);
-        let shared = Arc::new(Shared::new(Arc::new(store::Server), settings));
+        let shared = Arc::new(Shared::new(
+            Arc::new(store::Server),
+            settings,
+            settings::look(config),
+        ));
         load.command(commands::tree())?;
         Ok(TrimPlugin { shared })
     }
