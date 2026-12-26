@@ -14,7 +14,7 @@ use soulshale_plugin::{Error, ErrorCode, Player, Text, Uuid};
 use crate::orders::{Orders, Stage};
 use crate::plan::{Plan, RunState, Settings, state};
 use crate::settings::TrimConfig;
-use crate::store::Store;
+use crate::store::{Facts, Store, StoredRun};
 use crate::text::{self, Line, Look, t, value};
 use crate::work::{self, Control, Pace};
 
@@ -481,6 +481,78 @@ pub(crate) fn start_scan(
     )))
 }
 
+fn unconfirmed() -> Refusal {
+    let line = text::hinted(
+        t(
+            "unconfirmed",
+            "There is nothing to confirm for this world.",
+            vec![],
+        ),
+        t(
+            "unconfirmed.hint",
+            "Type %s first.",
+            vec![text::command("/trim start")],
+        ),
+    );
+    refusal("not-found", line)
+}
+
+/// What a trim that may begin finds.
+struct Ready {
+    facts: Facts,
+    /// A backup comes first.
+    backup: bool,
+}
+
+/// Whether `plan` may be trimmed now.
+fn ready(
+    shared: &Shared,
+    (world, dimension): (WorldHandle, &str),
+    plan: &Plan,
+) -> Result<Ready, Refusal> {
+    if let Some(refused) = refuse(shared, world, dimension) {
+        return Err(refused);
+    }
+    if plan.chunks() == 0 {
+        let line = t("preview.nothing", "There is nothing to trim.", vec![]);
+        return Err(refusal("nothing", text::text(line)));
+    }
+    let facts = (shared.store.facts(world)).map_err(|e| refusal("failed", failed(&e)))?;
+    let needed = plan.bytes().saturating_add(HEADROOM);
+    if let Some(free) = facts.free_bytes
+        && free < needed
+    {
+        let line = text::error(t(
+            "disk",
+            "The undo store needs %s of disk space, only %s are free.",
+            vec![value(text::bytes(needed)), value(text::bytes(free))],
+        ));
+        return Err(refusal("limit", line));
+    }
+    let first = shared.store.runs(world).is_ok_and(|runs| runs.is_empty());
+    let backup = first && shared.config.backup_first && facts.backups;
+    Ok(Ready { facts, backup })
+}
+
+/// What [`confirm`] would begin with: `f` of the plan, and whether a backup comes first. Changes
+/// nothing.
+pub(crate) fn would_confirm<T>(
+    shared: &Shared,
+    dimension: &str,
+    f: impl FnOnce(&Planned) -> T,
+) -> Result<(T, bool), Refusal> {
+    if shared.of(dimension).is_some() {
+        return Err(busy());
+    }
+    let plans = lock(&shared.plans);
+    let planned = plans
+        .get(dimension)
+        .filter(|p| p.at.elapsed() < CONFIRM_WINDOW)
+        .ok_or_else(unconfirmed)?;
+    let ready = ready(shared, (planned.world, dimension), &planned.plan)?;
+    Ok((f(planned), ready.backup))
+}
+
 /// `trim confirm`: starts the trim of the plan `dimension` has (after the backup of a first
 /// trim).
 pub(crate) fn confirm(
@@ -495,42 +567,10 @@ pub(crate) fn confirm(
         .remove(dimension)
         .filter(|p| p.at.elapsed() < CONFIRM_WINDOW);
     let Some(planned) = planned else {
-        let line = text::hinted(
-            t(
-                "unconfirmed",
-                "There is nothing to confirm for this world.",
-                vec![],
-            ),
-            t(
-                "unconfirmed.hint",
-                "Type %s first.",
-                vec![text::command("/trim start")],
-            ),
-        );
-        return Err(refusal("not-found", line));
+        return Err(unconfirmed());
     };
     let world = planned.world;
-    if let Some(refused) = refuse(shared, world, dimension) {
-        return Err(refused);
-    }
-    if planned.plan.chunks() == 0 {
-        let line = t("preview.nothing", "There is nothing to trim.", vec![]);
-        return Err(refusal("nothing", text::text(line)));
-    }
-    let facts = (shared.store.facts(world)).map_err(|e| refusal("failed", failed(&e)))?;
-    let needed = planned.plan.bytes().saturating_add(HEADROOM);
-    if let Some(free) = facts.free_bytes
-        && free < needed
-    {
-        let line = text::error(t(
-            "disk",
-            "The undo store needs %s of disk space, only %s are free.",
-            vec![value(text::bytes(needed)), value(text::bytes(free))],
-        ));
-        return Err(refusal("limit", line));
-    }
-    let first = shared.store.runs(world).is_ok_and(|runs| runs.is_empty());
-    let backup = first && shared.config.backup_first && facts.backups;
+    let Ready { facts, backup } = ready(shared, (world, dimension), &planned.plan)?;
     let chunks = planned.plan.chunks();
     let format = if facts.format == trim_format::ANVIL {
         "anvil"
@@ -692,6 +732,46 @@ fn run_trim(shared: &Arc<Shared>, job: &Arc<Job>, start: Start) {
     finish(shared, job.source, worked, &[line]);
 }
 
+/// The newest trim of the world that was not undone.
+fn to_undo(shared: &Shared, world: WorldHandle) -> Result<(StoredRun, RunState), Refusal> {
+    let store = &*shared.store;
+    let runs = store.runs(world).unwrap_or_default();
+    let run = runs.into_iter().rev().find_map(|run| {
+        let state = work::load(store, world, &run.id).ok()?;
+        (state.state != state::UNDONE).then_some((run, state))
+    });
+    run.ok_or_else(|| {
+        let line = t(
+            "undo.none",
+            "There is no trim of this world to undo.",
+            vec![],
+        );
+        refusal("not-found", text::error(line))
+    })
+}
+
+/// The trim [`undo`] would put back. Changes nothing.
+pub(crate) fn would_undo(
+    shared: &Shared,
+    (world, dimension): (WorldHandle, &str),
+) -> Result<(StoredRun, RunState), Refusal> {
+    if shared.of(dimension).is_some() {
+        return Err(busy());
+    }
+    to_undo(shared, world)
+}
+
+/// The undo stores [`purge`] would delete. Changes nothing.
+pub(crate) fn would_purge(
+    shared: &Shared,
+    (world, dimension): (WorldHandle, &str),
+) -> Result<Vec<StoredRun>, Refusal> {
+    if shared.of(dimension).is_some() {
+        return Err(busy());
+    }
+    (shared.store.runs(world)).map_err(|e| refusal("failed", failed(&e)))
+}
+
 /// `trim undo`: puts back the chunks of the newest trim of the world that was not undone.
 pub(crate) fn undo(
     shared: &Arc<Shared>,
@@ -701,20 +781,7 @@ pub(crate) fn undo(
     if shared.of(dimension).is_some() {
         return Err(busy());
     }
-    let store = &*shared.store;
-    let runs = store.runs(world).unwrap_or_default();
-    let run = runs
-        .into_iter()
-        .rev()
-        .find(|run| work::load(store, world, &run.id).is_ok_and(|s| s.state != state::UNDONE));
-    let Some(run) = run else {
-        let line = t(
-            "undo.none",
-            "There is no trim of this world to undo.",
-            vec![],
-        );
-        return Err(refusal("not-found", text::error(line)));
-    };
+    let (run, _) = to_undo(shared, world)?;
     let Some(job) = new_job(shared, (world, dimension), Kind::Undo, 0, source) else {
         return Err(busy());
     };
@@ -841,9 +908,13 @@ pub(crate) fn cancel(shared: &Shared, dimension: Option<&str>) -> Result<(usize,
 
 fn counted(n: usize, key: &str, fallback: &str) -> Result<(usize, Line), Refusal> {
     if n == 0 {
-        return Err(refusal("not-found", none()));
+        return Err(nothing_runs());
     }
     Ok((n, text::text(t(key, fallback, vec![value(n.to_string())]))))
+}
+
+pub(crate) fn nothing_runs() -> Refusal {
+    refusal("not-found", none())
 }
 
 /// Nothing runs.
@@ -888,12 +959,7 @@ pub(crate) fn expire(shared: &Arc<Shared>) {
 }
 
 /// Whether a trim's undo store expired: finished (or unreadable) and made before `cutoff`.
-pub(crate) fn expired(
-    store: &dyn Store,
-    world: WorldHandle,
-    run: &crate::store::StoredRun,
-    cutoff: u64,
-) -> bool {
+pub(crate) fn expired(store: &dyn Store, world: WorldHandle, run: &StoredRun, cutoff: u64) -> bool {
     let finished = work::load(store, world, &run.id).map_or(true, |s| s.finished());
     finished && run.created < cutoff
 }

@@ -175,7 +175,10 @@ fn follow(begun: &Data) -> Data {
 fn an_agent_scans_trims_and_undoes_only_with_the_right() {
     let (host, file) = start(include_str!("../config.toml"));
     check_offer(&["describe", "get_settings"]);
-    assert_eq!(described("danger"), ["confirm_trim", "purge_undo"]);
+    assert_eq!(
+        described("danger"),
+        ["confirm_trim", "continue_trim", "undo_trim", "purge_undo"]
+    );
     let left = || WORLD.get().expect("the world").count();
     let refused = |answer: Data| answer.get::<String>("refused").expect("a refusal");
     let request = data!({ "world": "minecraft:overworld" });
@@ -184,6 +187,7 @@ fn an_agent_scans_trims_and_undoes_only_with_the_right() {
         "get_status",
         "scan_world",
         "confirm_trim",
+        "undo_trim",
         "purge_undo",
         "order",
     ] {
@@ -203,12 +207,45 @@ fn an_agent_scans_trims_and_undoes_only_with_the_right() {
     let plans: Vec<Data> = call("get_status", data!({})).get("plans").expect("plans");
     assert_eq!(plans[0].get("chunks_to_remove"), Ok(8));
 
+    let preview = data!({ "world": "minecraft:overworld", "_by": data!({ "preview": true }) });
+    let would = |function| call(function, preview.clone()).get::<Data>("would");
+    let trim: Data = would("confirm_trim")
+        .and_then(|w| w.get("trim"))
+        .expect("a plan");
+    assert_eq!(trim.get("chunks_to_remove"), Ok(8));
+    assert_eq!(left(), 8, "a preview removes nothing");
+    assert_eq!(refused(call("undo_trim", preview.clone())), "not-found");
+    assert_eq!(refused(call("continue_trim", preview.clone())), "not-found");
+    let bound = data!({ "world": "minecraft:overworld", "_by": data!({ "blocks": 1 }) });
+    for function in ["confirm_trim", "undo_trim", "continue_trim"] {
+        assert_eq!(
+            refused(call(function, bound.clone())),
+            "not-heeded",
+            "{function}"
+        );
+    }
+
     let done = follow(&call("confirm_trim", request.clone()));
     assert_eq!(done.get::<String>("end").as_deref(), Ok("done"), "{done:?}");
     assert_eq!(left(), 0);
+    let back: Data = would("undo_trim")
+        .and_then(|w| w.get("put_back"))
+        .expect("a trim");
+    assert_eq!(back.get("chunks_removed"), Ok(8));
+    assert_eq!(left(), 0, "a preview puts nothing back");
     let done = follow(&call("undo_trim", request.clone()));
     assert_eq!(done.get::<String>("end").as_deref(), Ok("done"), "{done:?}");
     assert_eq!(left(), 8);
+    assert_eq!(
+        would("purge_undo").and_then(|w| w.get("delete_undo_stores")),
+        Ok(1)
+    );
+    let status = call("get_status", data!({}));
+    assert_eq!(
+        status.get("undo_store_count"),
+        Ok(1),
+        "a preview deletes nothing"
+    );
     let done = follow(&call("purge_undo", request));
     assert_eq!(done.get::<String>("end").as_deref(), Ok("done"), "{done:?}");
     let status = call("get_status", data!({}));

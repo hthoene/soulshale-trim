@@ -123,12 +123,14 @@ functions by itself:
 | `get_settings` | The settings | reads |
 | `scan_world` | Shows what a trim would remove | changes |
 | `confirm_trim` | Removes the chunks of the plan | dangerous |
-| `pause_trim`, `continue_trim`, `cancel_trim` | Controls a running trim | changes |
-| `undo_trim` | Puts the chunks of the newest trim back | changes |
+| `pause_trim`, `cancel_trim` | Pauses or stops a running trim | changes |
+| `continue_trim` | Continues a paused trim | dangerous |
+| `undo_trim` | Puts the chunks of the newest trim back | dangerous |
 | `purge_undo` | Deletes the undo stores of a world for good | dangerous |
 
-They do the same as the commands, with the same limits. All except `get_settings` are locked for
-WebAssembly plugins until you allow them: `/wasm grant <plugin> plugins.call.soulshale-trim:tools`.
+The dangerous ones can show beforehand what they would do. They do the same as the commands, with
+the same limits. All except `get_settings` are locked for WebAssembly plugins until you allow them:
+`/wasm grant <plugin> plugins.call.soulshale-trim:tools`.
 Native and Paper plugins can always call them.
 
 ## More
