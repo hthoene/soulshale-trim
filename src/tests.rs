@@ -45,7 +45,7 @@ struct World {
 }
 
 #[derive(Default)]
-struct Fake(Mutex<World>);
+pub(crate) struct Fake(Mutex<World>);
 
 impl Fake {
     fn with(chunks: impl IntoIterator<Item = (Pos, Option<Keep>)>) -> Fake {
@@ -63,6 +63,11 @@ impl Fake {
         w.chunks.insert(pos, Stored { stamp, keep });
     }
 
+    /// How many chunks are stored.
+    pub(crate) fn count(&self) -> usize {
+        lock(&self.0).chunks.len()
+    }
+
     fn has(&self, pos: Pos) -> bool {
         lock(&self.0).chunks.contains_key(&pos)
     }
@@ -73,6 +78,10 @@ fn missing() -> Error {
 }
 
 impl Store for Fake {
+    fn worlds(&self) -> Vec<(WorldHandle, String)> {
+        vec![(WORLD, "minecraft:overworld".to_owned())]
+    }
+
     fn facts(&self, _: WorldHandle) -> Result<Facts> {
         Ok(Facts {
             format: 0,
@@ -294,7 +303,7 @@ fn trim(store: &Fake, run: &str, control: &Control, cancelled: bool) -> RunState
 }
 
 /// Chunks in two regions: (0..4, 0) and (40..44, 0).
-fn two_regions() -> Fake {
+pub(crate) fn two_regions() -> Fake {
     Fake::with((0..4).chain(40..44).map(|x| ((x, 0), None)))
 }
 

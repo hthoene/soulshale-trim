@@ -6,6 +6,9 @@ use soulshale_plugin::Config;
 
 use crate::text::Look;
 
+/// The highest limit of `max-inhabited-seconds` and of a single trim.
+pub(crate) const MAX_INHABITED_SECONDS: u32 = 3600;
+
 /// The configured rules of trims.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TrimConfig {
@@ -72,7 +75,7 @@ pub(crate) fn resolve(config: Config) -> TrimConfig {
         max_inhabited_seconds: int(
             config,
             "max-inhabited-seconds",
-            3600,
+            MAX_INHABITED_SECONDS,
             d.max_inhabited_seconds,
         ),
         protect_radius: int(config, "protect-radius", 32, d.protect_radius),

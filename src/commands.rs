@@ -13,6 +13,7 @@ use soulshale_plugin::{
 use crate::TrimPlugin;
 use crate::jobs::{self, Kind, Shared, Source, short};
 use crate::plan::{Plan, Settings, state};
+use crate::settings::MAX_INHABITED_SECONDS;
 use crate::text::{self, Line, t, value};
 
 /// Trims of the undo store `status` lists.
@@ -41,8 +42,11 @@ fn exec(node: Node, op: Op) -> Node {
 
 fn world_arg() -> Node {
     Command::argument("world", ArgType::Identifier).suggests(
-        |_this: &TrimPlugin, _ctx: &Ctx<'_>, _req| {
-            Ok(jobs::worlds().into_iter().map(|(_, d)| d).collect())
+        |this: &TrimPlugin, _ctx: &Ctx<'_>, _req| {
+            Ok((this.shared.store.worlds())
+                .into_iter()
+                .map(|(_, d)| d)
+                .collect())
         },
     )
 }
@@ -56,7 +60,7 @@ pub(crate) fn tree() -> Node {
                 "seconds",
                 ArgType::Integer {
                     min: Some(0),
-                    max: Some(3600),
+                    max: Some(MAX_INHABITED_SECONDS.cast_signed()),
                 },
             ),
             Op::Start,
@@ -78,37 +82,9 @@ pub(crate) fn tree() -> Node {
         .then(control("purge", Op::Purge))
 }
 
-/// `overworld` as `minecraft:overworld`.
-fn full(name: &str) -> String {
-    if name.contains(':') {
-        name.to_owned()
-    } else {
-        format!("minecraft:{name}")
-    }
-}
-
-/// The world named in the command, if one is; the refusal when there is none of that name.
-fn given(inv: &Invocation<'_>) -> Result<Option<(WorldHandle, String)>, Line> {
-    let Some(name) = inv.string("world") else {
-        return Ok(None);
-    };
-    let name = full(name);
-    jobs::worlds()
-        .into_iter()
-        .find(|(_, d)| *d == name)
-        .map(Some)
-        .ok_or_else(|| {
-            text::error(t(
-                "no_world",
-                "There is no world %s.",
-                vec![text::faulty(name)],
-            ))
-        })
-}
-
 /// The sender's world, else the overworld.
-fn own(inv: &Invocation<'_>) -> Result<(WorldHandle, String)> {
-    let worlds = jobs::worlds();
+fn own(shared: &Shared, inv: &Invocation<'_>) -> Result<(WorldHandle, String)> {
+    let worlds = shared.store.worlds();
     let sender = inv.world();
     worlds
         .iter()
@@ -140,16 +116,17 @@ fn run(shared: &Arc<Shared>, op: Op, inv: &Invocation<'_>) -> Result<i32> {
         Sender::Player(uuid) => Source::Player(uuid),
         _ => Source::Log,
     };
-    let given = match given(inv) {
+    let named = inv.string("world");
+    let given = match named.map(|name| jobs::world(shared, name)).transpose() {
         Ok(given) => given,
         Err(refusal) => {
-            reply(shared, inv, &[refusal])?;
+            reply(shared, inv, &[refusal.line])?;
             return Ok(0);
         }
     };
-    let world = || given.clone().map_or_else(|| own(inv), Ok);
-    let none = || text::text(t("none", "No trim is running.", vec![]));
-    let line = match op {
+    let world = || given.clone().map_or_else(|| own(shared, inv), Ok);
+    let dimension = given.as_ref().map(|(_, d)| d.as_str());
+    let answer = match op {
         Op::Status => {
             reply(shared, inv, &status_lines(shared))?;
             return Ok(1);
@@ -175,43 +152,22 @@ fn run(shared: &Arc<Shared>, op: Op, inv: &Invocation<'_>) -> Result<i32> {
         Op::Purge => {
             let worlds = match &given {
                 Some(w) => vec![w.clone()],
-                None => jobs::worlds(),
+                None => shared.store.worlds(),
             };
             jobs::purge(shared, worlds, source)
         }
-        Op::Pause | Op::Continue => {
-            let pause = op == Op::Pause;
-            let n = shared.set_paused(given.as_ref().map(|(_, d)| d.as_str()), pause);
-            let line = match (n, pause) {
-                (0, _) => none(),
-                (_, true) => {
-                    text::text(t("paused", "Paused %s trims.", vec![value(n.to_string())]))
-                }
-                (_, false) => text::text(t(
-                    "resumed",
-                    "Continued %s trims.",
-                    vec![value(n.to_string())],
-                )),
-            };
-            reply(shared, inv, &[line])?;
-            return Ok(count(n));
-        }
-        Op::Cancel => {
-            let n = shared.cancel(given.as_ref().map(|(_, d)| d.as_str()));
-            let line = if n == 0 {
-                none()
+        Op::Pause | Op::Continue | Op::Cancel => {
+            let (n, line) = if op == Op::Cancel {
+                jobs::cancel(shared, dimension)
             } else {
-                text::text(t(
-                    "cancelling",
-                    "Cancelling %s trims after the region in progress, removed chunks stay in \
-                     the undo store.",
-                    vec![value(n.to_string())],
-                ))
-            };
+                jobs::pause(shared, dimension, op == Op::Pause)
+            }
+            .unwrap_or_else(|refusal| (0, refusal.line));
             reply(shared, inv, &[line])?;
             return Ok(count(n));
         }
     };
+    let line = answer.unwrap_or_else(|refusal| refusal.line);
     reply(shared, inv, &[line])?;
     Ok(1)
 }
@@ -222,7 +178,7 @@ pub(crate) fn status_lines(shared: &Shared) -> Vec<Line> {
     let mut lines = vec![text::title(t("title", "Status", vec![]))];
     let list = shared.list();
     if list.is_empty() {
-        lines.push(text::text(t("none", "No trim is running.", vec![])));
+        lines.push(jobs::none());
     }
     for job in &list {
         lines.push(jobs::progress_line(job));
