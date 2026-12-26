@@ -11,6 +11,7 @@ use soulshale_plugin::abi::WorldHandle;
 use soulshale_plugin::abi::trim::trim_format;
 use soulshale_plugin::{Error, ErrorCode, Player, Text, Uuid};
 
+use crate::orders::{Orders, Stage};
 use crate::plan::{Plan, RunState, Settings, state};
 use crate::settings::TrimConfig;
 use crate::store::Store;
@@ -48,6 +49,20 @@ pub(crate) enum Source {
     Log,
     /// A player.
     Player(Uuid),
+    /// A function for AI agents: the order that follows it ([`Orders`]).
+    Order(u64),
+}
+
+/// Why something did not begin; nothing has changed.
+#[derive(Clone, Debug)]
+pub(crate) struct Refusal {
+    /// A short word for programs.
+    pub(crate) reason: &'static str,
+    pub(crate) line: Line,
+}
+
+fn refusal(reason: &'static str, line: Line) -> Refusal {
+    Refusal { reason, line }
 }
 
 /// A scan, trim or undo of one world on its own thread.
@@ -66,6 +81,24 @@ pub(crate) struct Job {
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
+impl Job {
+    /// The regions (undo files) done, in thousandths.
+    pub(crate) fn permille(&self) -> u64 {
+        let done = self.control.regions_done.load(Ordering::Relaxed);
+        let total = self.control.regions_total.load(Ordering::Relaxed).max(1);
+        done.min(total).saturating_mul(1000) / total
+    }
+
+    /// Ends it after its region; `false` when it was cancelled before.
+    pub(crate) fn cancel(&self) -> bool {
+        let first = !self.cancelled.swap(true, Ordering::Relaxed);
+        if first {
+            self.control.stop.store(true, Ordering::Relaxed);
+        }
+        first
+    }
+}
+
 /// A scan's plan waiting for `confirm`.
 #[derive(Debug)]
 pub(crate) struct Planned {
@@ -81,6 +114,8 @@ pub(crate) struct Shared {
     pub(crate) config: TrimConfig,
     /// How the messages look.
     pub(crate) look: Look,
+    /// What functions for AI agents began.
+    pub(crate) orders: Orders,
     jobs: Mutex<Vec<Arc<Job>>>,
     /// The plans waiting for `confirm`, by dimension.
     plans: Mutex<HashMap<String, Planned>>,
@@ -100,6 +135,7 @@ impl Shared {
             store,
             config,
             look,
+            orders: Orders::default(),
             jobs: Mutex::default(),
             plans: Mutex::default(),
             stopping: AtomicBool::new(false),
@@ -121,11 +157,16 @@ impl Shared {
 
     /// Dimensions with a plan waiting for `confirm`.
     pub(crate) fn planned(&self) -> Vec<String> {
+        self.plans(|p| p.plan.dimension.clone())
+    }
+
+    /// What `f` makes of each plan waiting for `confirm`, by dimension.
+    pub(crate) fn plans<T>(&self, f: impl Fn(&Planned) -> T) -> Vec<T> {
         let mut plans = lock(&self.plans);
         plans.retain(|_, p| p.at.elapsed() < CONFIRM_WINDOW);
-        let mut out: Vec<String> = plans.keys().cloned().collect();
-        out.sort();
-        out
+        let mut all: Vec<(&String, &Planned)> = plans.iter().collect();
+        all.sort_by_key(|(dimension, _)| *dimension);
+        all.into_iter().map(|(_, p)| f(p)).collect()
     }
 
     /// Pauses or continues the jobs of `dimension` (all: `None`); how many changed.
@@ -164,8 +205,7 @@ impl Shared {
                 .list()
                 .iter()
                 .filter(|j| dimension.is_none_or(|d| d == j.dimension))
-                .filter(|j| !j.cancelled.swap(true, Ordering::Relaxed))
-                .inspect(|j| j.control.stop.store(true, Ordering::Relaxed))
+                .filter(|j| j.cancel())
                 .count()
     }
 
@@ -225,23 +265,58 @@ pub(crate) fn tell(shared: &Shared, source: Source, lines: &[Line]) {
     }
 }
 
-fn busy() -> Line {
-    text::hinted(
+/// [`tell`]s how something ended, and the order it was.
+fn finish(shared: &Shared, source: Source, worked: bool, lines: &[Line]) {
+    tell(shared, source, lines);
+    if let Source::Order(number) = source {
+        let lines: Vec<String> = lines.iter().map(Line::plain).collect();
+        let text = lines.join("\n");
+        let stage = if worked {
+            Stage::Done(text)
+        } else {
+            Stage::Failed(text)
+        };
+        shared.orders.end(number, stage);
+    }
+}
+
+fn busy() -> Refusal {
+    let line = text::hinted(
         t(
             "busy",
             "A trim, scan or undo of this world is running already.",
             vec![],
         ),
         t("busy.hint", "Wait for it or cancel it.", vec![]),
-    )
+    );
+    refusal("busy", line)
 }
 
-fn thread_failed() -> Line {
-    text::error(t(
+fn thread_failed() -> Refusal {
+    let line = text::error(t(
         "thread",
         "The work in the background did not start.",
         vec![],
-    ))
+    ));
+    refusal("failed", line)
+}
+
+/// The loaded world of that name (`overworld` or `minecraft:overworld`).
+pub(crate) fn world(shared: &Shared, name: &str) -> Result<(WorldHandle, String), Refusal> {
+    let name = if name.contains(':') {
+        name.to_owned()
+    } else {
+        format!("minecraft:{name}")
+    };
+    let mut worlds = shared.store.worlds().into_iter();
+    worlds.find(|(_, d)| *d == name).ok_or_else(|| {
+        let line = t(
+            "no_world",
+            "There is no world %s.",
+            vec![text::faulty(name)],
+        );
+        refusal("not-found", text::error(line))
+    })
 }
 
 /// Starts a named thread of the plugin.
@@ -268,15 +343,16 @@ fn failed(e: &Error) -> Line {
 
 /// Why a world cannot be trimmed: a plugin generator, which may not generate the same chunks
 /// again.
-fn refuse(shared: &Shared, world: WorldHandle, dimension: &str) -> Option<Line> {
+fn refuse(shared: &Shared, world: WorldHandle, dimension: &str) -> Option<Refusal> {
     let generator = shared.store.generator(world).ok()?;
     (!generator.is_empty()).then(|| {
-        text::error(t(
+        let line = text::error(t(
             "plugin_generator",
             "%s is generated by %s, which may not generate removed chunks the same way again; \
              it is not trimmed",
             vec![value(short(dimension)), value(generator)],
-        ))
+        ));
+        refusal("generator", line)
     })
 }
 
@@ -317,6 +393,11 @@ pub(crate) fn spawn(
     let spawned = thread(format!("Trim {}", short(&job.dimension)), move || {
         work(&s, &j);
         s.remove(&j);
+        // Work that ended without a word: the server stops, or it was cancelled at the start.
+        if let Source::Order(number) = j.source {
+            let text = "It ended early. The status tells how far it came.";
+            s.orders.end(number, Stage::Failed(text.to_owned()));
+        }
     });
     match spawned {
         Ok(handle) => {
@@ -338,12 +419,12 @@ pub(crate) fn start_scan(
     (world, dimension): (WorldHandle, &str),
     seconds: Option<u32>,
     source: Source,
-) -> Line {
+) -> Result<Line, Refusal> {
     if let Some(refused) = refuse(shared, world, dimension) {
-        return refused;
+        return Err(refused);
     }
     let Some(job) = new_job(shared, (world, dimension), Kind::Scan, 0, source) else {
-        return busy();
+        return Err(busy());
     };
     let settings = shared.settings(seconds);
     let started = spawn(shared, &job, move |shared, job| {
@@ -364,11 +445,7 @@ pub(crate) fn start_scan(
         );
         match result {
             Ok(Some(plan)) => {
-                tell(
-                    shared,
-                    job.source,
-                    &crate::commands::preview(&plan, &settings),
-                );
+                let lines = crate::commands::preview(&plan, &settings);
                 lock(&shared.plans).insert(
                     job.dimension.clone(),
                     Planned {
@@ -378,41 +455,47 @@ pub(crate) fn start_scan(
                         at: Instant::now(),
                     },
                 );
+                finish(shared, job.source, true, &lines);
             }
             Ok(None) if shared.stopping() => {}
-            Ok(None) => tell(
+            Ok(None) => finish(
                 shared,
                 job.source,
+                false,
                 &[text::text(t(
                     "scan.cancelled",
                     "The scan was cancelled.",
                     vec![],
                 ))],
             ),
-            Err(e) => tell(shared, job.source, &[failed(&e)]),
+            Err(e) => finish(shared, job.source, false, &[failed(&e)]),
         }
     });
     if !started {
-        return thread_failed();
+        return Err(thread_failed());
     }
-    text::text(t(
+    Ok(text::text(t(
         "scanning",
         "Looking at the chunks of %s, the result follows. Nothing is changed.",
         vec![value(short(dimension))],
-    ))
+    )))
 }
 
 /// `trim confirm`: starts the trim of the plan `dimension` has (after the backup of a first
 /// trim).
-pub(crate) fn confirm(shared: &Arc<Shared>, dimension: &str, source: Source) -> Line {
+pub(crate) fn confirm(
+    shared: &Arc<Shared>,
+    dimension: &str,
+    source: Source,
+) -> Result<Line, Refusal> {
     if shared.of(dimension).is_some() {
-        return busy();
+        return Err(busy());
     }
     let planned = lock(&shared.plans)
         .remove(dimension)
         .filter(|p| p.at.elapsed() < CONFIRM_WINDOW);
     let Some(planned) = planned else {
-        return text::hinted(
+        let line = text::hinted(
             t(
                 "unconfirmed",
                 "There is nothing to confirm for this world.",
@@ -424,27 +507,27 @@ pub(crate) fn confirm(shared: &Arc<Shared>, dimension: &str, source: Source) -> 
                 vec![text::command("/trim start")],
             ),
         );
+        return Err(refusal("not-found", line));
     };
     let world = planned.world;
     if let Some(refused) = refuse(shared, world, dimension) {
-        return refused;
+        return Err(refused);
     }
     if planned.plan.chunks() == 0 {
-        return text::text(t("preview.nothing", "There is nothing to trim.", vec![]));
+        let line = t("preview.nothing", "There is nothing to trim.", vec![]);
+        return Err(refusal("nothing", text::text(line)));
     }
-    let facts = match shared.store.facts(world) {
-        Ok(facts) => facts,
-        Err(e) => return failed(&e),
-    };
+    let facts = (shared.store.facts(world)).map_err(|e| refusal("failed", failed(&e)))?;
     let needed = planned.plan.bytes().saturating_add(HEADROOM);
     if let Some(free) = facts.free_bytes
         && free < needed
     {
-        return text::error(t(
+        let line = text::error(t(
             "disk",
             "The undo store needs %s of disk space, only %s are free.",
             vec![value(text::bytes(needed)), value(text::bytes(free))],
         ));
+        return Err(refusal("limit", line));
     }
     let first = shared.store.runs(world).is_ok_and(|runs| runs.is_empty());
     let backup = first && shared.config.backup_first && facts.backups;
@@ -455,23 +538,23 @@ pub(crate) fn confirm(shared: &Arc<Shared>, dimension: &str, source: Source) -> 
         "soulshale"
     };
     let Some(job) = new_job(shared, (world, dimension), Kind::Trim, chunks, source) else {
-        return busy();
+        return Err(busy());
     };
     job.backup.store(backup, Ordering::Relaxed);
     let start = Start::New(planned, format.to_owned());
     if !spawn(shared, &job, move |shared, job| {
         run_trim(shared, job, start);
     }) {
-        return thread_failed();
+        return Err(thread_failed());
     }
     if backup {
-        return text::text(t(
+        return Ok(text::text(t(
             "backup",
             "Making the backup %s first, the trim of %s chunks starts once it is written.",
             vec![value(BACKUP_LABEL), value(text::number(chunks))],
-        ));
+        )));
     }
-    started(&job)
+    Ok(started(&job))
 }
 
 fn started(job: &Job) -> Line {
@@ -509,9 +592,10 @@ fn backup_first(shared: &Shared, job: &Job) -> bool {
         Err(e) if e.code() == ErrorCode::Unsupported => !job.cancelled.load(Ordering::Relaxed),
         Err(_) if shared.stopping() => false,
         Err(e) => {
-            tell(
+            finish(
                 shared,
                 job.source,
+                false,
                 &[text::error(t(
                     "backup_failed",
                     "Nothing was trimmed, the backup before it failed: %s",
@@ -547,7 +631,7 @@ fn run_trim(shared: &Arc<Shared>, job: &Arc<Job>, start: Start) {
             match created {
                 Ok(run) => run,
                 Err(e) => {
-                    tell(shared, job.source, &[failed(&e)]);
+                    finish(shared, job.source, false, &[failed(&e)]);
                     return;
                 }
             }
@@ -576,6 +660,7 @@ fn run_trim(shared: &Arc<Shared>, job: &Arc<Job>, start: Start) {
         )
         .map(Some)
     });
+    let worked = matches!(&result, Ok(Some(s)) if s.state == state::DONE);
     let line = match result {
         Ok(Some(s)) if s.state == state::DONE => text::text(t(
             "finished",
@@ -604,7 +689,7 @@ fn run_trim(shared: &Arc<Shared>, job: &Arc<Job>, start: Start) {
         )),
         Err(e) => failed(&e),
     };
-    tell(shared, job.source, &[line]);
+    finish(shared, job.source, worked, &[line]);
 }
 
 /// `trim undo`: puts back the chunks of the newest trim of the world that was not undone.
@@ -612,9 +697,9 @@ pub(crate) fn undo(
     shared: &Arc<Shared>,
     (world, dimension): (WorldHandle, &str),
     source: Source,
-) -> Line {
+) -> Result<Line, Refusal> {
     if shared.of(dimension).is_some() {
-        return busy();
+        return Err(busy());
     }
     let store = &*shared.store;
     let runs = store.runs(world).unwrap_or_default();
@@ -623,19 +708,22 @@ pub(crate) fn undo(
         .rev()
         .find(|run| work::load(store, world, &run.id).is_ok_and(|s| s.state != state::UNDONE));
     let Some(run) = run else {
-        return text::error(t(
+        let line = t(
             "undo.none",
             "There is no trim of this world to undo.",
             vec![],
-        ));
+        );
+        return Err(refusal("not-found", text::error(line)));
     };
     let Some(job) = new_job(shared, (world, dimension), Kind::Undo, 0, source) else {
-        return busy();
+        return Err(busy());
     };
     let id = run.id.clone();
     let ok = spawn(shared, &job, move |shared, job| {
         let pace = Online(shared);
-        let line = match work::undo(&*shared.store, (job.world, &id), &job.control, &pace) {
+        let result = work::undo(&*shared.store, (job.world, &id), &job.control, &pace);
+        let worked = matches!(&result, Ok(done) if !done.stopped);
+        let line = match result {
             Ok(_) if shared.stopping() => return,
             Ok(done) if done.stopped => text::text(t(
                 "undo.stopped",
@@ -665,16 +753,16 @@ pub(crate) fn undo(
             }
             Err(e) => failed(&e),
         };
-        tell(shared, job.source, &[line]);
+        finish(shared, job.source, worked, &[line]);
     });
     if !ok {
-        return thread_failed();
+        return Err(thread_failed());
     }
-    text::text(t(
+    Ok(text::text(t(
         "undo.started",
         "Putting back the chunks of trim %s of %s.",
         vec![value(run.id), value(short(dimension))],
-    ))
+    )))
 }
 
 /// `trim purge`: deletes the undo stores of the worlds (`worlds`: dimension and handle).
@@ -682,14 +770,14 @@ pub(crate) fn purge(
     shared: &Arc<Shared>,
     worlds: Vec<(WorldHandle, String)>,
     source: Source,
-) -> Line {
+) -> Result<Line, Refusal> {
     if worlds.iter().any(|(_, d)| shared.of(d).is_some()) {
-        return busy();
+        return Err(busy());
     }
     let shared = Arc::clone(shared);
     let task = move || {
         let store = &shared.store;
-        let (mut runs, mut bytes) = (0, 0);
+        let (mut runs, mut bytes, mut left) = (0, 0, 0);
         for (world, dimension) in &worlds {
             for run in store.runs(*world).unwrap_or_default() {
                 match store.run_remove(*world, &run.id) {
@@ -698,6 +786,7 @@ pub(crate) fn purge(
                         bytes += run.bytes;
                     }
                     Err(e) => {
+                        left += 1;
                         soulshale_plugin::warn!(
                             "Cannot delete trim {} of {dimension}: {e}",
                             run.id
@@ -706,33 +795,60 @@ pub(crate) fn purge(
                 }
             }
         }
-        tell(
-            &shared,
-            source,
-            &[text::text(t(
-                "purged",
-                "Deleted the undo stores of %s trims, %s. They cannot be undone any more.",
-                vec![value(runs.to_string()), value(text::bytes(bytes))],
-            ))],
-        );
+        let mut lines = vec![text::text(t(
+            "purged",
+            "Deleted the undo stores of %s trims, %s. They cannot be undone any more.",
+            vec![value(runs.to_string()), value(text::bytes(bytes))],
+        ))];
+        if left > 0 {
+            lines.push(text::error(t(
+                "purge.left",
+                "%s could not be deleted, the log says why.",
+                vec![value(left.to_string())],
+            )));
+        }
+        finish(&shared, source, left == 0, &lines);
     };
     if thread("Trim purge".into(), task).is_err() {
-        return thread_failed();
+        return Err(thread_failed());
     }
-    text::text(t("purging", "Deleting undo stores.", vec![]))
+    Ok(text::text(t("purging", "Deleting undo stores.", vec![])))
 }
 
-/// The loaded worlds with their dimensions.
-pub(crate) fn worlds() -> Vec<(WorldHandle, String)> {
-    let mut out = Vec::new();
-    for world in soulshale_plugin::World::all().unwrap_or_default() {
-        if let Ok(dimension) = crate::store::Server.dimension(world.0)
-            && !dimension.is_empty()
-        {
-            out.push((world.0, dimension));
-        }
+/// Pauses or continues the jobs of `dimension` (all: `None`): how many, and the answer.
+pub(crate) fn pause(
+    shared: &Shared,
+    dimension: Option<&str>,
+    paused: bool,
+) -> Result<(usize, Line), Refusal> {
+    let n = shared.set_paused(dimension, paused);
+    let (key, fallback) = if paused {
+        ("paused", "Paused %s trims.")
+    } else {
+        ("resumed", "Continued %s trims.")
+    };
+    counted(n, key, fallback)
+}
+
+/// Cancels the jobs and plans of `dimension` (all: `None`): how many, and the answer.
+pub(crate) fn cancel(shared: &Shared, dimension: Option<&str>) -> Result<(usize, Line), Refusal> {
+    counted(
+        shared.cancel(dimension),
+        "cancelling",
+        "Cancelling %s trims after the region in progress, removed chunks stay in the undo store.",
+    )
+}
+
+fn counted(n: usize, key: &str, fallback: &str) -> Result<(usize, Line), Refusal> {
+    if n == 0 {
+        return Err(refusal("not-found", none()));
     }
-    out
+    Ok((n, text::text(t(key, fallback, vec![value(n.to_string())]))))
+}
+
+/// Nothing runs.
+pub(crate) fn none() -> Line {
+    text::text(t("none", "No trim is running.", vec![]))
 }
 
 /// Deletes the undo stores older than `keep-days` of finished trims, on a thread.
@@ -748,7 +864,7 @@ pub(crate) fn expire(shared: &Arc<Shared>) {
     let shared = Arc::clone(shared);
     let task = move || {
         let store = &*shared.store;
-        for (world, dimension) in worlds() {
+        for (world, dimension) in store.worlds() {
             for run in store.runs(world).unwrap_or_default() {
                 if !expired(store, world, &run, cutoff) {
                     continue;
@@ -785,7 +901,7 @@ pub(crate) fn expired(
 /// At the start: goes on with the unfinished trims (one per world).
 pub(crate) fn resume(shared: &Arc<Shared>) {
     let store = &*shared.store;
-    for (world, dimension) in worlds() {
+    for (world, dimension) in store.worlds() {
         for run in store.runs(world).unwrap_or_default() {
             let Ok(s) = work::load(store, world, &run.id) else {
                 continue;
@@ -861,7 +977,7 @@ pub(crate) fn progress_line(job: &Job) -> Line {
     let c = &job.control;
     let done = c.regions_done.load(Ordering::Relaxed);
     let total = c.regions_total.load(Ordering::Relaxed).max(1);
-    let permille = done.min(total).saturating_mul(1000) / total;
+    let permille = job.permille();
     let (key, what) = match job.kind {
         Kind::Scan => ("progress.scan", "Scanning %s"),
         Kind::Trim if job.backup.load(Ordering::Relaxed) => (
@@ -916,7 +1032,7 @@ pub(crate) fn progress_line(job: &Job) -> Line {
 pub(crate) fn stored(shared: &Shared) -> Vec<(String, String, RunState, u64)> {
     let store = &*shared.store;
     let mut out = Vec::new();
-    for (world, dimension) in worlds() {
+    for (world, dimension) in store.worlds() {
         for run in store.runs(world).unwrap_or_default() {
             if let Ok(s) = work::load(store, world, &run.id) {
                 out.push((dimension.clone(), run.id, s, run.bytes));

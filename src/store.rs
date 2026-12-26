@@ -92,6 +92,8 @@ pub(crate) enum Folder {
 
 /// The world storage of trims. Every function may block; jobs call them on their threads.
 pub(crate) trait Store: Send + Sync {
+    /// The loaded worlds with their dimensions.
+    fn worlds(&self) -> Vec<(WorldHandle, String)>;
     /// Facts about a world.
     fn facts(&self, world: WorldHandle) -> Result<Facts>;
     /// The plugin generator of a world; empty for the server's own.
@@ -180,6 +182,12 @@ fn pack((x, z): Pos) -> i64 {
 }
 
 impl Store for Server {
+    fn worlds(&self) -> Vec<(WorldHandle, String)> {
+        let worlds = soulshale_plugin::World::all().unwrap_or_default();
+        let named = (worlds.into_iter()).filter_map(|w| Some((w.0, self.dimension(w.0).ok()?)));
+        named.filter(|(_, name)| !name.is_empty()).collect()
+    }
+
     fn facts(&self, world: WorldHandle) -> Result<Facts> {
         let w = raw::world(world)?;
         Ok(Facts {

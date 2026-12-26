@@ -112,6 +112,25 @@ need and restart the server. An environment variable `SOULSHALE_TRIM__<KEY>` (fo
 
 </details>
 
+## AI agents
+
+An AI agent can help you trim. You need a plugin that connects AI agents to your server; it finds these
+functions by itself:
+
+| Function | What | Kind |
+|---|---|---|
+| `get_status` | Running work, plans and the undo store | reads, locked |
+| `get_settings` | The settings | reads |
+| `scan_world` | Shows what a trim would remove | changes |
+| `confirm_trim` | Removes the chunks of the plan | dangerous |
+| `pause_trim`, `continue_trim`, `cancel_trim` | Controls a running trim | changes |
+| `undo_trim` | Puts the chunks of the newest trim back | changes |
+| `purge_undo` | Deletes the undo stores of a world for good | dangerous |
+
+They do the same as the commands, with the same limits. All except `get_settings` are locked for
+WebAssembly plugins until you allow them: `/wasm grant <plugin> plugins.call.soulshale-trim:tools`.
+Native and Paper plugins can always call them.
+
 ## More
 
 - [How trimming works, and what counts as a trace of players](https://docs.soulshale.org/commands/world-tools)
