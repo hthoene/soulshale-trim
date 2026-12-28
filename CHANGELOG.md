@@ -2,7 +2,7 @@
 
 The changes of each version for server owners.
 
-## Unreleased
+## 1.1.0
 
 - **Plugins that connect AI agents can help you trim.** They can scan a world, show what a trim would
   remove, trim, pause, stop and undo, with the same limits as `/trim`. What removes or changes chunks
