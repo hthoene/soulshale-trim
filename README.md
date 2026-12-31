@@ -58,7 +58,8 @@ Players need nothing.
 > - **Freshly pregenerated land counts as unused.** Trim removes it again.
 
 1. **Look.** This changes nothing. It shows how many chunks would go, how much space that frees, and
-   where. Click a region to teleport there.
+   where. Click a region to teleport there. If it shows **unreadable player files**, the homes of these
+   players are not protected: repair or restore the files named in the server log first.
 
    ```text
    /trim start minecraft:overworld

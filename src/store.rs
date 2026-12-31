@@ -2,12 +2,18 @@
 //! `soulshale.trim` ([`Server`]), or a fake one in the tests. Only the server reads and
 //! changes the world's records; the plugin never touches a region file.
 
-use soulshale_plugin::Result;
+use std::sync::mpsc::{RecvTimeoutError, channel};
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+
 use soulshale_plugin::abi::WorldHandle;
 use soulshale_plugin::abi::trim::{TrimArea, TrimChunk, trim_folder};
 use soulshale_plugin::raw::trim as raw;
+use soulshale_plugin::trims::{self, PlacesIn};
+use soulshale_plugin::{Error, ErrorCode, Result};
 
 use crate::plan::{Keep, Pos, region_of};
+use crate::work::Control;
 
 /// A stored chunk as a scan found it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +96,15 @@ pub(crate) enum Folder {
     Poi,
 }
 
+/// The areas around places of players, the spawn and the players in a world.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Places {
+    /// The areas.
+    pub(crate) areas: Vec<Area>,
+    /// Player files the server cannot read: the places of these players are missing.
+    pub(crate) unread_players: u64,
+}
+
 /// The world storage of trims. Every function may block; jobs call them on their threads.
 pub(crate) trait Store: Send + Sync {
     /// The loaded worlds with their dimensions.
@@ -109,13 +124,15 @@ pub(crate) trait Store: Send + Sync {
         region: Pos,
         max_inhabited_ticks: i64,
     ) -> Result<Vec<Chunk>>;
-    /// The areas around places of players, the spawn and the players in the world.
+    /// The areas around places of players, the spawn and the players in the world; `None` when
+    /// `control` stopped it.
     fn places(
         &self,
         world: WorldHandle,
         protect_radius: i32,
         spawn_radius: i32,
-    ) -> Result<Vec<Area>>;
+        control: &Control,
+    ) -> Result<Option<Places>>;
     /// The areas around places of players in a POI region.
     fn poi_places(&self, world: WorldHandle, region: Pos, protect_radius: i32)
     -> Result<Vec<Area>>;
@@ -164,6 +181,49 @@ impl Server {
                 "This server offers no world storage for trims (soulshale.trim 1.0: {e}); /trim \
                  cannot change anything here"
             );
+        }
+    }
+}
+
+/// What the server lists for `chunks` with the player files it cannot read (`soulshale.trim` 1.4);
+/// `None` when `control` stopped it. The end comes on the server's tick, which waits for the jobs
+/// when the plugin stops, so this looks for a stop meanwhile.
+fn listed(
+    world: WorldHandle,
+    chunks: PlacesIn,
+    (protect_radius, spawn_radius): (i32, i32),
+    control: &Control,
+) -> Result<Option<Places>> {
+    /// One list at a time: the server lets only four of a plugin wait.
+    static ASKING: Mutex<()> = Mutex::new(());
+    let _asking = ASKING.lock().unwrap_or_else(PoisonError::into_inner);
+    let (tx, rx) = channel();
+    trims::places(
+        world,
+        chunks,
+        protect_radius,
+        spawn_radius,
+        move |_, places| {
+            let _ = tx.send(places);
+            Ok(())
+        },
+    )?;
+    loop {
+        if control.stopped() {
+            return Ok(None);
+        }
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(places) => {
+                let places = places?;
+                return Ok(Some(Places {
+                    areas: places.areas.iter().map(area).collect(),
+                    unread_players: places.unread_players.into(),
+                }));
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(Error::msg("the server did not list the places of players"));
+            }
         }
     }
 }
@@ -244,12 +304,30 @@ impl Store for Server {
         world: WorldHandle,
         protect_radius: i32,
         spawn_radius: i32,
-    ) -> Result<Vec<Area>> {
-        let mut out = Vec::new();
+        control: &Control,
+    ) -> Result<Option<Places>> {
+        let radii = (protect_radius, spawn_radius);
+        match listed(world, PlacesIn::World, radii, control) {
+            // More than one list holds, or a server before `soulshale.trim` 1.4.
+            Err(e) if matches!(e.code(), ErrorCode::Limit | ErrorCode::Unsupported) => {}
+            done => return done,
+        }
+        let mut areas = Vec::new();
         raw::places(world, protect_radius, spawn_radius, &mut |a| {
-            out.push(area(a));
+            areas.push(area(a));
         })?;
-        Ok(out)
+        // The number is the same for every rectangle.
+        let (min, max) = ((0, 0), (0, 0));
+        let unread_players = match listed(world, PlacesIn::Chunks { min, max }, radii, control) {
+            Ok(Some(places)) => places.unread_players,
+            Ok(None) => return Ok(None),
+            Err(e) if e.code() == ErrorCode::Unsupported => 0,
+            Err(e) => return Err(e),
+        };
+        Ok(Some(Places {
+            areas,
+            unread_players,
+        }))
     }
 
     fn poi_places(

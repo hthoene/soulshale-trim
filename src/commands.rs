@@ -299,6 +299,17 @@ pub(crate) fn preview(plan: &Plan, settings: &Settings) -> Vec<Line> {
         )));
         return lines;
     }
+    if plan.unread_players > 0 {
+        lines.push(text::field(
+            t("preview.unread", "Unreadable player files", vec![]),
+            text::error(Line::text(text::number(plan.unread_players))),
+        ));
+        lines.push(text::text(t(
+            "preview.unread.homes",
+            "The homes of these players are not protected. The server log names the files.",
+            vec![],
+        )));
+    }
     let confirm = format!("/trim confirm {}", plan.dimension);
     lines.push(text::text(t(
         "preview.confirm",

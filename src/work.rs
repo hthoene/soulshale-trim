@@ -53,8 +53,13 @@ pub(crate) fn protections(
     control: &Control,
     pace: &dyn Pace,
 ) -> Result<Option<Protected>> {
+    let (protect, spawn) = (settings.protect_radius, settings.spawn_radius);
+    let Some(places) = store.places(world, protect, spawn, control)? else {
+        return Ok(None);
+    };
     let mut protected = Protected::default();
-    for area in store.places(world, settings.protect_radius, settings.spawn_radius)? {
+    protected.unread_players = places.unread_players;
+    for area in places.areas {
         protected.add(area.center, area.radius, area.keep);
     }
     for region in store.regions(world, Folder::Poi)? {
@@ -88,6 +93,7 @@ pub(crate) fn scan(
     let mut kept: std::collections::HashMap<Keep, u64> = std::collections::HashMap::new();
     let mut plan = Plan {
         dimension: dimension.to_owned(),
+        unread_players: protected.unread_players,
         ..Plan::default()
     };
     for region in regions {
@@ -140,7 +146,8 @@ pub(crate) fn load(store: &dyn Store, world: WorldHandle, run: &str) -> Result<R
 
 /// Runs a confirmed trim to its end (or until it is stopped), saving its progress after each
 /// region; the run's state at the end. Chunks the fresh `protected` keeps are left out; the
-/// server removes only chunks whose records still match the scan.
+/// server removes only chunks whose records still match the scan. Cancelled at once when more
+/// player files cannot be read than whoever confirmed it was told.
 ///
 /// # Errors
 /// When the server cannot read the world or write the undo store; nothing of the region in
@@ -153,6 +160,11 @@ pub(crate) fn trim(
     pace: &dyn Pace,
 ) -> Result<RunState> {
     let mut s = load(store, world, run)?;
+    if protected.unread_players > s.plan.unread_players {
+        state::CANCELLED.clone_into(&mut s.state);
+        save(store, world, run, &s)?;
+        return Ok(s);
+    }
     control.removed.store(s.removed, Ordering::Relaxed);
     control.freed.store(s.freed, Ordering::Relaxed);
     control

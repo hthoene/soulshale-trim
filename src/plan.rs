@@ -114,6 +114,8 @@ pub(crate) struct Settings {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Protected {
     chunks: HashMap<Pos, Keep>,
+    /// Player files the server cannot read: the places of these players are missing.
+    pub(crate) unread_players: u64,
 }
 
 impl Protected {
@@ -157,6 +159,8 @@ pub(crate) struct Plan {
     pub(crate) kept: Vec<(Keep, u64)>,
     /// The regions with chunks to remove.
     pub(crate) regions: Vec<RegionPlan>,
+    /// Player files the server could not read: the homes of these players are not protected.
+    pub(crate) unread_players: u64,
 }
 
 fn bad() -> String {
@@ -217,6 +221,7 @@ impl Plan {
             "scanned": self.scanned,
             "kept": kept,
             "regions": regions,
+            "unread_players": self.unread_players,
         })
     }
 
@@ -234,6 +239,10 @@ impl Plan {
                 .to_owned(),
             scanned: value
                 .get("scanned")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            unread_players: value
+                .get("unread_players")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0),
             ..Plan::default()
