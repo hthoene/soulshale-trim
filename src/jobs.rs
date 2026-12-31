@@ -712,6 +712,21 @@ fn run_trim(shared: &Arc<Shared>, job: &Arc<Job>, start: Start) {
                 text::command("/trim undo"),
             ],
         )),
+        Ok(Some(s)) if s.state == state::CANCELLED && !job.cancelled.load(Ordering::Relaxed) => {
+            text::hinted(
+                t(
+                    "unread",
+                    "Trim of %s cancelled after %s chunks: more player files cannot be read than \
+                     at the scan, so homes would not be protected.",
+                    vec![value(short(&job.dimension)), value(text::number(s.removed))],
+                ),
+                t(
+                    "unread.hint",
+                    "The server log names the files. %s looks again.",
+                    vec![text::command("/trim start")],
+                ),
+            )
+        }
         Ok(Some(s)) if s.state == state::CANCELLED => text::text(t(
             "cancelled",
             "Trim of %s cancelled after %s chunks. %s puts them back.",

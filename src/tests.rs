@@ -11,7 +11,7 @@ use soulshale_plugin::{Error, ErrorCode, Result};
 
 use crate::jobs::{self, lock};
 use crate::plan::{Keep, Plan, Pos, RunState, Settings, region_of, state};
-use crate::store::{Area, Chunk, Facts, Folder, Removed, Restored, Store, StoredRun};
+use crate::store::{Area, Chunk, Facts, Folder, Places, Removed, Restored, Store, StoredRun};
 use crate::work::{self, Control, Pace};
 
 const WORLD: WorldHandle = WorldHandle::NONE;
@@ -36,6 +36,7 @@ struct World {
     chunks: BTreeMap<Pos, Stored>,
     loaded: HashSet<Pos>,
     places: Vec<Area>,
+    unread_players: u64,
     runs: BTreeMap<String, Run>,
     /// `remove` answers `gone` from this call on.
     gone_from: Option<usize>,
@@ -123,8 +124,12 @@ impl Store for Fake {
             .collect())
     }
 
-    fn places(&self, _: WorldHandle, _: i32, _: i32) -> Result<Vec<Area>> {
-        Ok(lock(&self.0).places.clone())
+    fn places(&self, _: WorldHandle, _: i32, _: i32, _: &Control) -> Result<Option<Places>> {
+        let w = lock(&self.0);
+        Ok(Some(Places {
+            areas: w.places.clone(),
+            unread_players: w.unread_players,
+        }))
     }
 
     fn poi_places(&self, _: WorldHandle, _: Pos, _: i32) -> Result<Vec<Area>> {
@@ -352,6 +357,29 @@ fn scans_name_protections_before_rules() {
     assert_eq!(chunks, vec![(9, 0)]);
     // Nothing changed.
     assert_eq!(lock(&store.0).chunks.len(), 4);
+}
+
+#[test]
+fn unreadable_player_files_are_told_before_a_trim() {
+    let told = |plan: &Plan| {
+        let lines = crate::commands::preview(plan, &SETTINGS);
+        let lines: Vec<String> = lines.iter().map(crate::text::Line::plain).collect();
+        lines.contains(&"Unreadable player files: 2".to_owned())
+    };
+    let store = two_regions();
+    assert!(!told(&scan(&store)));
+    lock(&store.0).unread_players = 2;
+    let plan = scan(&store);
+    assert!(told(&plan));
+    let run = start(&store, plan);
+    // One more since the scan: nobody was told, so nothing goes.
+    lock(&store.0).unread_players = 3;
+    let s = trim(&store, &run, &Control::default(), false);
+    assert_eq!((s.state.as_str(), s.removed), (state::CANCELLED, 0));
+    assert_eq!(store.count(), 8);
+    let run = start(&store, scan(&store));
+    let s = trim(&store, &run, &Control::default(), false);
+    assert_eq!((s.state.as_str(), s.removed), (state::DONE, 8));
 }
 
 #[test]

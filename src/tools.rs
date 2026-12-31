@@ -103,7 +103,8 @@ pub(crate) fn offer(load: &mut Load<TrimPlugin, Concurrent>) -> Result<()> {
             Tool::danger(
                 "confirm_trim",
                 "Removes the chunks of the plan scan_world made for this world. They stay in the \
-                 undo store for the days of keep_days. A chunk that was made again meanwhile \
+                 undo store for the days of keep_days. When the plan has unread_player_files, \
+                 the homes of that many players are not protected: ask first. A chunk that was made again meanwhile \
                  cannot be put back.",
             )
             .gives_orders()
@@ -332,6 +333,7 @@ fn plan(p: &Planned) -> Data {
         "chunks_kept": kept
             .map(|(why, n)| data!({ "why": why.text(), "chunks": int(*n) }))
             .collect::<Vec<_>>(),
+        "unread_player_files": int(p.plan.unread_players),
         "seconds_to_confirm": int(CONFIRM_WINDOW.saturating_sub(p.at.elapsed()).as_secs()),
     })
 }
