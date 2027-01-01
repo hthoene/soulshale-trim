@@ -4,15 +4,15 @@
 use serde_json::{Value, json};
 
 /// The name, and what can be clicked or typed.
-const ACCENT: &str = "#e6b04a";
+pub(crate) const ACCENT: &str = "#e6b04a";
 /// `»` and `·`.
-const MARKS: &str = "dark_gray";
+pub(crate) const MARKS: &str = "dark_gray";
 /// Plain text.
-const TEXT: &str = "gray";
+pub(crate) const TEXT: &str = "gray";
 /// Values and titles.
-const VALUE: &str = "white";
+pub(crate) const VALUE: &str = "white";
 /// Refusals, mistakes and values that are a problem.
-const ERROR: &str = "red";
+pub(crate) const ERROR: &str = "red";
 
 /// The name in front of the plugin's messages and their colours (`[chat]` of `config.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +25,7 @@ pub(crate) struct Look {
     pub(crate) errors: String,
 }
 
+#[cfg(test)]
 impl Default for Look {
     fn default() -> Look {
         Look {
