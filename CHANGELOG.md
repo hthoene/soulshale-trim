@@ -8,6 +8,9 @@ The changes of each version for server owners.
   not know where that player lives. The result now shows how many such files there are, before you
   confirm. A trim also stops by itself when more files have become unreadable since. This needs the
   Soulshale version after 0.1.0-beta.44.
+- **You can change the settings in the browser,** with a panel such as
+  [SoulPanel](https://github.com/hthoene/SoulPanel). Changed settings count after a restart.
+  More in [Settings](README.md#settings).
 
 ## 1.1.0
 

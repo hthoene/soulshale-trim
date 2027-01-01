@@ -13,7 +13,10 @@
 
 mod commands;
 mod jobs;
+mod options;
 mod orders;
+mod pages;
+mod panel;
 mod plan;
 mod settings;
 mod store;
@@ -41,6 +44,9 @@ const REPORT_TICKS: u64 = 600;
 /// Server ticks between two deletions of expired undo stores (a day).
 const EXPIRE_TICKS: u64 = 20 * 60 * 60 * 24;
 
+/// The `config.toml` of the first start.
+const DEFAULTS: &str = include_str!("../config.toml");
+
 /// The world storage: the server's, or an own one of the tests.
 fn storage() -> Arc<dyn store::Store> {
     #[cfg(test)]
@@ -55,11 +61,17 @@ struct TrimPlugin {
 
 impl ConcurrentPlugin for TrimPlugin {
     fn load(load: &mut Load<Self, Concurrent>) -> Result<Self> {
-        let config = load.config(include_str!("../config.toml"))?;
-        let settings = settings::resolve(config);
-        let shared = Arc::new(Shared::new(storage(), settings, settings::look(config)));
+        let config = load.config(DEFAULTS)?;
+        let mut options = options::Options::new(config, DEFAULTS);
+        let settings = settings::resolve(&mut options);
+        let look = settings::look(&mut options);
+        let options = Arc::new(options);
+        let shared = Arc::new(Shared::new(storage(), settings, look));
         load.command(commands::tree())?;
         // An older server cannot offer them; the plugin works without.
+        if let Err(e) = panel::offer(load, &options, &pages::PAGE) {
+            soulshale_plugin::warn!("No page for panels: {e}");
+        }
         if let Err(e) = tools::offer(load) {
             soulshale_plugin::warn!("No functions for AI agents: {e}");
         }

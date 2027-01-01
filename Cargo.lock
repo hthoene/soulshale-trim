@@ -677,6 +677,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "soulkit"
+version = "0.11.0"
+source = "git+https://github.com/hthoene/SoulKit?rev=3322e26889b2a9fd0c06b5bd0c4a283e78df3459#3322e26889b2a9fd0c06b5bd0c4a283e78df3459"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "soulkit-api"
+version = "0.11.0"
+source = "git+https://github.com/hthoene/SoulKit?rev=3322e26889b2a9fd0c06b5bd0c4a283e78df3459#3322e26889b2a9fd0c06b5bd0c4a283e78df3459"
+dependencies = [
+ "serde_json",
+ "soulkit",
+ "soulshale-plugin 2.2.0",
+]
+
+[[package]]
+name = "soulshale-abi"
+version = "0.1.0-beta.41"
+source = "git+https://github.com/hthoene/soulshale?rev=bc5943d2cc08b7011ff06ca4d426d3c296a09617#bc5943d2cc08b7011ff06ca4d426d3c296a09617"
+
+[[package]]
 name = "soulshale-abi"
 version = "0.1.0-beta.44"
 source = "git+https://github.com/hthoene/soulshale?rev=9cbb6425fbd8360fde99c094d0be313952fb56e4#9cbb6425fbd8360fde99c094d0be313952fb56e4"
@@ -695,6 +718,11 @@ dependencies = [
 name = "soulshale-keys"
 version = "1.0.0"
 source = "git+https://github.com/hthoene/soulshale?rev=9cbb6425fbd8360fde99c094d0be313952fb56e4#9cbb6425fbd8360fde99c094d0be313952fb56e4"
+
+[[package]]
+name = "soulshale-keys"
+version = "1.0.0"
+source = "git+https://github.com/hthoene/soulshale?rev=bc5943d2cc08b7011ff06ca4d426d3c296a09617#bc5943d2cc08b7011ff06ca4d426d3c296a09617"
 
 [[package]]
 name = "soulshale-nbt"
@@ -724,11 +752,20 @@ dependencies = [
 
 [[package]]
 name = "soulshale-plugin"
+version = "2.2.0"
+source = "git+https://github.com/hthoene/soulshale?rev=bc5943d2cc08b7011ff06ca4d426d3c296a09617#bc5943d2cc08b7011ff06ca4d426d3c296a09617"
+dependencies = [
+ "soulshale-abi 0.1.0-beta.41",
+ "soulshale-keys 1.0.0 (git+https://github.com/hthoene/soulshale?rev=bc5943d2cc08b7011ff06ca4d426d3c296a09617)",
+]
+
+[[package]]
+name = "soulshale-plugin"
 version = "2.4.0"
 source = "git+https://github.com/hthoene/soulshale?rev=9cbb6425fbd8360fde99c094d0be313952fb56e4#9cbb6425fbd8360fde99c094d0be313952fb56e4"
 dependencies = [
- "soulshale-abi",
- "soulshale-keys",
+ "soulshale-abi 0.1.0-beta.44",
+ "soulshale-keys 1.0.0 (git+https://github.com/hthoene/soulshale?rev=9cbb6425fbd8360fde99c094d0be313952fb56e4)",
 ]
 
 [[package]]
@@ -742,7 +779,7 @@ dependencies = [
  "rustc-hash",
  "serde_json",
  "sha2",
- "soulshale-abi",
+ "soulshale-abi 0.1.0-beta.44",
  "soulshale-handover",
  "soulshale-nbt",
  "soulshale-platform",
@@ -765,7 +802,8 @@ name = "soulshale-trim"
 version = "1.1.0"
 dependencies = [
  "serde_json",
- "soulshale-plugin",
+ "soulkit-api",
+ "soulshale-plugin 2.4.0",
  "soulshale-plugin-host",
 ]
 
