@@ -20,7 +20,7 @@ serde_json = "1.0.157"
 [dev-dependencies]
 soulshale-plugin-host = { git = "https://github.com/hthoene/soulshale", rev = "9cbb6425fbd8360fde99c094d0be313952fb56e4" }
 # Plays a panel against the page with the settings. It brings an SDK of its own, only in tests.
-soulkit-api = { git = "https://github.com/hthoene/SoulKit", rev = "3322e26889b2a9fd0c06b5bd0c4a283e78df3459", features = ["testing"] }
+soulkit-api = { version = "0.11.0", features = ["testing"] }
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
